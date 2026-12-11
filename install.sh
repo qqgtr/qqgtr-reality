@@ -1619,7 +1619,7 @@ unInstall() {
     fi
 
     rm -rf /etc/v2ray-agent
-    rm -f /usr/bin/sb /usr/sbin/sb /usr/bin/vasma /usr/sbin/vasma
+    rm -f /usr/bin/reality /usr/sbin/reality /usr/bin/sb /usr/sbin/sb /usr/bin/vasma /usr/sbin/vasma
     echoContent green " ---> 卸载完成"
 }
 
@@ -1628,7 +1628,7 @@ unInstall() {
 # -------------------------------------------------------------
 aliasInstall() {
     local scriptPath installPath=/etc/v2ray-agent/install.sh
-    local linkPath=/usr/bin/sb
+    local linkPath=/usr/bin/reality
 
     # 定位脚本自身
     scriptPath=$(readlink -f "$0" 2>/dev/null)
@@ -1661,10 +1661,10 @@ aliasInstall() {
         fi
     fi
 
-    # 清理旧版快捷方式
-    rm -f /usr/bin/vasma /usr/sbin/vasma 2>/dev/null
+    # 清理旧版快捷方式（vasma、sb 均为历史命名，sb 与 lrzsz 包冲突）
+    rm -f /usr/bin/vasma /usr/sbin/vasma /usr/bin/sb /usr/sbin/sb 2>/dev/null
 
-    # 若 sb 已被其他程序占用，则不覆盖
+    # 若 reality 已被其他程序占用，则不覆盖
     if [[ -e "${linkPath}" && ! -L "${linkPath}" ]]; then
         echoContent yellow " ---> 检测到 ${linkPath} 已被其他程序占用，跳过创建快捷方式"
         echoContent yellow "     可直接执行 ${scriptPath} 运行本脚本"
@@ -1674,15 +1674,24 @@ aliasInstall() {
         local linkTarget
         linkTarget=$(readlink -f "${linkPath}" 2>/dev/null)
         if [[ -n "${linkTarget}" && "${linkTarget}" != "${scriptPath}" ]]; then
-            echoContent yellow " ---> 检测到 sb 已指向其他程序(${linkTarget})，跳过创建快捷方式"
+            echoContent yellow " ---> 检测到 reality 已指向其他程序(${linkTarget})，跳过创建快捷方式"
             echoContent yellow "     可直接执行 ${scriptPath} 运行本脚本"
             return 0
         fi
     fi
 
-    rm -f /usr/bin/sb /usr/sbin/sb 2>/dev/null
+    # 校验 PATH 中是否存在更优先的同名命令
+    local existing
+    existing=$(command -v reality 2>/dev/null)
+    if [[ -n "${existing}" && "${existing}" != "${linkPath}" ]]; then
+        echoContent yellow " ---> 检测到 ${existing} 已占用 reality 命令，跳过创建快捷方式"
+        echoContent yellow "     可直接执行 ${scriptPath} 运行本脚本"
+        return 0
+    fi
+
+    rm -f "${linkPath}" 2>/dev/null
     if ln -sf "${scriptPath}" "${linkPath}" 2>/dev/null; then
-        echoContent green " ---> 快捷方式已创建，可执行 sb 运行本脚本"
+        echoContent green " ---> 快捷方式已创建，可执行 reality 运行本脚本"
     else
         echoContent yellow " ---> 快捷方式创建失败，可直接执行 ${scriptPath}"
     fi

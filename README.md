@@ -30,7 +30,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-安装完成后可用 `sb` 快捷方式再次运行。
+安装完成后可用 `reality` 快捷方式再次运行。
 
 ### 环境要求
 
@@ -101,7 +101,7 @@ chmod +x install.sh
 
 ```bash
 systemctl disable --now xray.service sing-box.service 2>/dev/null
-rm -rf /etc/v2ray-agent /etc/systemd/system/{xray,sing-box}.service /usr/bin/sb
+rm -rf /etc/v2ray-agent /etc/systemd/system/{xray,sing-box}.service /usr/bin/reality
 ```
 
 ## 免责声明
