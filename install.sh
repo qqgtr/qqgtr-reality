@@ -1627,34 +1627,64 @@ unInstall() {
 # 快捷方式
 # -------------------------------------------------------------
 aliasInstall() {
-    local scriptPath
-    scriptPath=$(readlink -f "$0")
-    if [[ -n "${scriptPath}" && -f "${scriptPath}" ]]; then
-        # 清理旧版快捷方式
-        rm -f /usr/bin/vasma /usr/sbin/vasma 2>/dev/null
+    local scriptPath installPath=/etc/v2ray-agent/install.sh
+    local linkPath=/usr/bin/sb
 
-        # 若 sb 已被其他程序占用，则不覆盖
-        if [[ -e /usr/bin/sb && ! -L /usr/bin/sb ]]; then
-            echoContent yellow " ---> 检测到 /usr/bin/sb 已被其他程序占用，跳过创建快捷方式"
+    # 定位脚本自身
+    scriptPath=$(readlink -f "$0" 2>/dev/null)
+
+    # 通过管道或进程替换运行时 $0 不是真实文件，需重新下载脚本到固定路径
+    if [[ -z "${scriptPath}" || ! -f "${scriptPath}" ]]; then
+        echoContent yellow " ---> 检测到脚本非本地文件运行，正在下载到 ${installPath}"
+        mkdir -p /etc/v2ray-agent
+        if ! curl -sL --max-time 60 -o "${installPath}" \
+            "https://raw.githubusercontent.com/qqgtr/qqgtr-reality/main/install.sh" 2>/dev/null; then
+            echoContent red " ---> 脚本下载失败，无法创建快捷方式"
+            echoContent yellow "     请下载脚本到本地后重新执行：bash install.sh"
+            return 0
+        fi
+        # 校验下载内容是否为有效脚本
+        if ! bash -n "${installPath}" 2>/dev/null || ! grep -q "realityDomainListAsia" "${installPath}" 2>/dev/null; then
+            echoContent red " ---> 下载的脚本校验失败，已清理"
+            rm -f "${installPath}"
+            echoContent yellow "     请下载脚本到本地后重新执行：bash install.sh"
+            return 0
+        fi
+        chmod +x "${installPath}" 2>/dev/null
+        scriptPath="${installPath}"
+    elif [[ "${scriptPath}" != "${installPath}" ]]; then
+        # 本地文件运行：复制到固定路径，避免原文件被删除后链接失效
+        mkdir -p /etc/v2ray-agent
+        if cp -f "${scriptPath}" "${installPath}" 2>/dev/null; then
+            chmod +x "${installPath}" 2>/dev/null
+            scriptPath="${installPath}"
+        fi
+    fi
+
+    # 清理旧版快捷方式
+    rm -f /usr/bin/vasma /usr/sbin/vasma 2>/dev/null
+
+    # 若 sb 已被其他程序占用，则不覆盖
+    if [[ -e "${linkPath}" && ! -L "${linkPath}" ]]; then
+        echoContent yellow " ---> 检测到 ${linkPath} 已被其他程序占用，跳过创建快捷方式"
+        echoContent yellow "     可直接执行 ${scriptPath} 运行本脚本"
+        return 0
+    fi
+    if [[ -L "${linkPath}" ]]; then
+        local linkTarget
+        linkTarget=$(readlink -f "${linkPath}" 2>/dev/null)
+        if [[ -n "${linkTarget}" && "${linkTarget}" != "${scriptPath}" ]]; then
+            echoContent yellow " ---> 检测到 sb 已指向其他程序(${linkTarget})，跳过创建快捷方式"
             echoContent yellow "     可直接执行 ${scriptPath} 运行本脚本"
             return 0
         fi
-        if [[ -L /usr/bin/sb ]]; then
-            local linkTarget
-            linkTarget=$(readlink -f /usr/bin/sb 2>/dev/null)
-            if [[ -n "${linkTarget}" && "${linkTarget}" != "${scriptPath}" ]]; then
-                echoContent yellow " ---> 检测到 sb 已指向其他程序(${linkTarget})，跳过创建快捷方式"
-                echoContent yellow "     可直接执行 ${scriptPath} 运行本脚本"
-                return 0
-            fi
-        fi
+    fi
 
-        rm -f /usr/bin/sb /usr/sbin/sb 2>/dev/null
-        if ln -sf "${scriptPath}" /usr/bin/sb 2>/dev/null; then
-            echoContent green " ---> 快捷方式已创建，可执行 sb 运行本脚本"
-        else
-            echoContent yellow " ---> 快捷方式创建失败，可直接执行 ${scriptPath}"
-        fi
+    rm -f /usr/bin/sb /usr/sbin/sb 2>/dev/null
+    if ln -sf "${scriptPath}" "${linkPath}" 2>/dev/null; then
+        echoContent green " ---> 快捷方式已创建，可执行 sb 运行本脚本"
+    else
+        echoContent yellow " ---> 快捷方式创建失败，可直接执行 ${scriptPath}"
     fi
 }
 
