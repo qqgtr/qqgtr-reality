@@ -1,0 +1,5 @@
+# 强制使用 LF 行尾，保证脚本在 Linux 上可执行
+*.sh text eol=lf
+LICENSE text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf

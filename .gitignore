@@ -1,0 +1,13 @@
+# 本地临时文件
+*.log
+*.bak
+*.tmp
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
