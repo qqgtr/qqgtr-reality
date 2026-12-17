@@ -15,12 +15,10 @@ export LANG=en_US.UTF-8
 # -------------------------------------------------------------
 echoContent() {
     case $1 in
-    "red") ${echoType} "\033[31m${printN}$2 \033[0m" ;;
-    "skyBlue") ${echoType} "\033[1;36m${printN}$2 \033[0m" ;;
-    "green") ${echoType} "\033[32m${printN}$2 \033[0m" ;;
-    "yellow") ${echoType} "\033[33m${printN}$2 \033[0m" ;;
-    "gold") ${echoType} "\033[93m${printN}$2 \033[0m" ;;
-    "white") ${echoType} "\033[37m${printN}$2 \033[0m" ;;
+    "red") ${echoType} "\033[31m$2 \033[0m" ;;
+    "skyBlue") ${echoType} "\033[1;36m$2 \033[0m" ;;
+    "green") ${echoType} "\033[32m$2 \033[0m" ;;
+    "yellow") ${echoType} "\033[33m$2 \033[0m" ;;
     esac
 }
 
@@ -31,19 +29,15 @@ checkSystem() {
     if [[ -n $(find /etc -maxdepth 1 -name "redhat-release" 2>/dev/null) ]] || grep </proc/version -q -i "centos"; then
         release="centos"
         installType='yum -y install'
-        removeType='yum -y remove'
     elif { [[ -f "/etc/issue" ]] && grep -qi "Alpine" /etc/issue; } || { [[ -f "/proc/version" ]] && grep -qi "Alpine" /proc/version; }; then
         release="alpine"
         installType='apk add'
-        removeType='apk del'
     elif { [[ -f "/etc/issue" ]] && grep -qi "debian" /etc/issue; } || { [[ -f "/proc/version" ]] && grep -qi "debian" /proc/version; } || { [[ -f "/etc/os-release" ]] && grep -qE '^ID="?debian"?$' /etc/os-release; }; then
         release="debian"
         installType='apt -y install'
-        removeType='apt -y autoremove'
     elif { [[ -f "/etc/issue" ]] && grep -qi "ubuntu" /etc/issue; } || { [[ -f "/proc/version" ]] && grep -qi "ubuntu" /proc/version; }; then
         release="ubuntu"
         installType='apt -y install'
-        removeType='apt -y autoremove'
         if grep </etc/issue -q -i "16."; then
             release=
         fi
@@ -91,7 +85,6 @@ checkRoot() {
 
 initVar() {
     installType='yum -y install'
-    removeType='yum -y remove'
     echoType='echo -e'
     xrayCoreCPUVendor=""
     singBoxCoreCPUVendor=""
@@ -101,15 +94,12 @@ initVar() {
     selectCoreType=
     totalProgress=1
     currentUUID=
-    currentClients=
     lastInstallationConfig=
-    cronName=$1
 
     # Reality
     realityPort=
     realityServerName=
     realityDomainPort=
-    realityDestDomain=
     realityPrivateKey=
     realityPublicKey=
     realityMldsa65Seed=
@@ -318,6 +308,19 @@ readLastInstallationConfig() {
     fi
 }
 
+# 是否复用上次配置：有旧值且（确认复用或已选复用上次安装）时返回 0
+reuseLastConfig() {
+    local current=$1 prompt=$2 answer
+    [[ -n "${current}" ]] || return 1
+    [[ -n "${lastInstallationConfig}" ]] && return 0
+    read -r -p "${prompt} [y/n]:" answer
+    if [[ "${answer}" == "y" ]]; then
+        echo
+        return 0
+    fi
+    return 1
+}
+
 # -------------------------------------------------------------
 # 核心安装
 # -------------------------------------------------------------
@@ -356,70 +359,64 @@ installCoreRelease() (
     mv -f "${binary}" "${coreDir}/${core}"
 )
 
-installXray() {
-    echoContent skyBlue "\n进度  $1/${totalProgress} : 安装Xray"
+# 核心仓库地址
+coreRepo() {
+    [[ "$1" == "xray" ]] && echo "XTLS/Xray-core" || echo "SagerNet/sing-box"
+}
 
-    if [[ ! -f "/etc/v2ray-agent/xray/xray" ]]; then
+# 获取核心最新版本号
+latestCoreVersion() {
+    local version
+    version=$(curl -s "https://api.github.com/repos/$(coreRepo "$1")/releases/latest" | jq -r .tag_name)
+    if [[ -z "${version}" || "${version}" == "null" ]]; then
+        echoContent red " ---> 获取 $1 版本失败，请检查网络"
+        return 1
+    fi
+    printf '%s\n' "${version}"
+}
+
+# 安装核心（未安装则下载，已安装则询问是否更新）
+installCore() {
+    local core=$1 progress=$2 label=$3 binary=$4
+    echoContent skyBlue "\n进度  ${progress}/${totalProgress} : 安装${label}"
+
+    if [[ ! -f "${binary}" ]]; then
         local version
-        version=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r .tag_name)
-        if [[ -z "${version}" || "${version}" == "null" ]]; then
-            echoContent red " ---> 获取 Xray-core 版本失败，请检查网络"
-            return 1
-        fi
-        echoContent green " ---> Xray-core版本:${version}"
-        installCoreRelease xray "${version}" || return 1
+        version=$(latestCoreVersion "${core}") || return 1
+        echoContent green " ---> ${label}版本:${version}"
+        installCoreRelease "${core}" "${version}" || return 1
     elif [[ -z "${lastInstallationConfig}" ]]; then
-        echoContent green " ---> Xray-core版本:$(/etc/v2ray-agent/xray/xray --version | awk '{print $2}' | head -1)"
-        read -r -p "是否更新、升级？[y/n]:" reInstallXrayStatus
-        if [[ "${reInstallXrayStatus}" == "y" ]]; then
-            updateXrayCore || return 1
+        echoContent green " ---> ${label}版本:$("${binary}" --version 2>/dev/null | head -1)"
+        read -r -p "是否更新、升级？[y/n]:" answer
+        if [[ "${answer}" == "y" ]]; then
+            updateCore "${core}" "${label}" || return 1
         fi
     fi
+}
+
+# 更新核心
+updateCore() {
+    local core=$1 label=$2 version
+    version=$(latestCoreVersion "${core}") || return 1
+    echoContent green " ---> ${label}版本:${version}"
+    installCoreRelease "${core}" "${version}" || return 1
+    echoContent green " ---> 更新完成"
+}
+
+installXray() {
+    installCore xray "$1" "Xray-core" /etc/v2ray-agent/xray/xray
 }
 
 installSingBox() {
-    echoContent skyBlue "\n进度  $1/${totalProgress} : 安装sing-box"
-
-    if [[ ! -f "/etc/v2ray-agent/sing-box/sing-box" ]]; then
-        local version
-        version=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r .tag_name)
-        if [[ -z "${version}" || "${version}" == "null" ]]; then
-            echoContent red " ---> 获取 sing-box 版本失败，请检查网络"
-            return 1
-        fi
-        echoContent green " ---> sing-box版本:${version}"
-        installCoreRelease sing-box "${version}" || return 1
-    elif [[ -z "${lastInstallationConfig}" ]]; then
-        echoContent green " ---> sing-box版本:v$(/etc/v2ray-agent/sing-box/sing-box version | grep "sing-box version" | awk '{print $3}')"
-        read -r -p "是否更新、升级？[y/n]:" reInstallSingBoxStatus
-        if [[ "${reInstallSingBoxStatus}" == "y" ]]; then
-            updateSingBoxCore || return 1
-        fi
-    fi
+    installCore sing-box "$1" "sing-box" /etc/v2ray-agent/sing-box/sing-box
 }
 
 updateXrayCore() {
-    local version
-    version=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r .tag_name)
-    if [[ -z "${version}" || "${version}" == "null" ]]; then
-        echoContent red " ---> 获取 Xray-core 版本失败，请检查网络"
-        return 1
-    fi
-    echoContent green " ---> Xray-core版本:${version}"
-    installCoreRelease xray "${version}" || return 1
-    echoContent green " ---> 更新完成"
+    updateCore xray "Xray-core"
 }
 
 updateSingBoxCore() {
-    local version
-    version=$(curl -s https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r .tag_name)
-    if [[ -z "${version}" || "${version}" == "null" ]]; then
-        echoContent red " ---> 获取 sing-box 版本失败，请检查网络"
-        return 1
-    fi
-    echoContent green " ---> sing-box版本:${version}"
-    installCoreRelease sing-box "${version}" || return 1
-    echoContent green " ---> 更新完成"
+    updateCore sing-box "sing-box"
 }
 
 # -------------------------------------------------------------
@@ -630,12 +627,15 @@ reloadCore() {
     fi
 }
 
+# 核心进程名
+coreProcess() {
+    [[ "$1" == "2" ]] && echo "sing-box" || echo "xray/xray"
+}
+
 checkGFWStatue() {
     readInstallType
     echoContent skyBlue "\n进度 $1/${totalProgress} : 验证服务启动状态"
-    if [[ "${coreInstallType}" == "1" ]] && [[ -n $(pgrep -f "xray/xray") ]]; then
-        echoContent green " ---> 服务启动成功"
-    elif [[ "${coreInstallType}" == "2" ]] && [[ -n $(pgrep -f "sing-box") ]]; then
+    if [[ -n "${coreInstallType}" ]] && [[ -n $(pgrep -f "$(coreProcess "${coreInstallType}")") ]]; then
         echoContent green " ---> 服务启动成功"
     else
         echoContent red " ---> 服务启动失败，请检查终端是否有日志打印"
@@ -649,12 +649,7 @@ checkGFWStatue() {
 
 # 初始化端口
 initXrayRealityPort() {
-    if [[ -n "${currentRealityPort}" && -z "${lastInstallationConfig}" ]]; then
-        read -r -p "读取到上次安装记录，是否使用上次安装时的端口 ？[y/n]:" historyRealityPortStatus
-        if [[ "${historyRealityPortStatus}" == "y" ]]; then
-            realityPort=${currentRealityPort}
-        fi
-    elif [[ -n "${currentRealityPort}" && -n "${lastInstallationConfig}" ]]; then
+    if reuseLastConfig "${currentRealityPort}" "读取到上次安装记录，是否使用上次安装时的端口？"; then
         realityPort=${currentRealityPort}
     fi
 
@@ -714,11 +709,7 @@ getDomainFromEntry() {
 # 从"域名|国家"条目中取出国家
 getCountryFromEntry() {
     local entry=$1
-    if [[ "${entry}" == *"|"* ]]; then
-        printf '%s\n' "${entry#*|}"
-    else
-        printf '%s\n' ""
-    fi
+    [[ "${entry}" == *"|"* ]] && printf '%s\n' "${entry#*|}"
 }
 
 # 选择机房所在大洲
@@ -857,13 +848,7 @@ inputRealityDomainManual() {
 
 # 初始化客户端可用的 serverName
 initRealityClientServersName() {
-    if [[ -n "${currentRealityServerName}" && -z "${lastInstallationConfig}" ]]; then
-        read -r -p "读取到上次安装设置的Reality域名，是否使用？[y/n]:" realityServerNameStatus
-        if [[ "${realityServerNameStatus}" == "y" ]]; then
-            realityServerName=${currentRealityServerName}
-            realityDomainPort=${realityDomainPort:-443}
-        fi
-    elif [[ -n "${currentRealityServerName}" && -n "${lastInstallationConfig}" ]]; then
+    if reuseLastConfig "${currentRealityServerName}" "读取到上次安装设置的Reality域名，是否使用？"; then
         realityServerName=${currentRealityServerName}
         realityDomainPort=${realityDomainPort:-443}
     fi
@@ -933,21 +918,13 @@ initRealityClientServersName() {
         realityDomainPort=443
     fi
 
-    realityDestDomain="${realityServerName}:${realityDomainPort}"
     echoContent yellow "\n ---> 客户端可用域名: ${realityServerName}:${realityDomainPort}\n"
 }
 
 # 生成 Reality 密钥
 initRealityKey() {
     echoContent skyBlue "\n生成Reality key\n"
-    if [[ -n "${currentRealityPublicKey}" && -z "${lastInstallationConfig}" ]]; then
-        read -r -p "读取到上次安装记录，是否使用上次安装时的PublicKey/PrivateKey ？[y/n]:" historyKeyStatus
-        echo
-        if [[ "${historyKeyStatus}" == "y" ]]; then
-            realityPrivateKey=${currentRealityPrivateKey}
-            realityPublicKey=${currentRealityPublicKey}
-        fi
-    elif [[ -n "${currentRealityPublicKey}" && -n "${lastInstallationConfig}" ]]; then
+    if reuseLastConfig "${currentRealityPublicKey}" "读取到上次安装记录，是否使用上次安装时的PublicKey/PrivateKey？"; then
         realityPrivateKey=${currentRealityPrivateKey}
         realityPublicKey=${currentRealityPublicKey}
     fi
@@ -996,14 +973,7 @@ initRealityMldsa65() {
     fi
 
     echoContent skyBlue "\n生成Reality mldsa65\n"
-    if [[ -n "${currentRealityMldsa65Seed}" && -z "${lastInstallationConfig}" ]]; then
-        read -r -p "读取到上次安装记录，是否使用上次安装时的Seed/Verify ？[y/n]:" historyMldsa65Status
-        echo
-        if [[ "${historyMldsa65Status}" == "y" ]]; then
-            realityMldsa65Seed=${currentRealityMldsa65Seed}
-            realityMldsa65Verify=${currentRealityMldsa65Verify}
-        fi
-    elif [[ -n "${currentRealityMldsa65Seed}" && -n "${lastInstallationConfig}" ]]; then
+    if reuseLastConfig "${currentRealityMldsa65Seed}" "读取到上次安装记录，是否使用上次安装时的Seed/Verify？"; then
         realityMldsa65Seed=${currentRealityMldsa65Seed}
         realityMldsa65Verify=${currentRealityMldsa65Verify}
     fi
@@ -1066,12 +1036,7 @@ initXrayConfig() {
     echo
 
     local uuid= customEmail=
-    if [[ -n "${currentUUID}" && -z "${lastInstallationConfig}" ]]; then
-        read -r -p "读取到上次用户配置，是否使用上次安装的配置 ？[y/n]:" historyUUIDStatus
-        if [[ "${historyUUIDStatus}" == "y" ]]; then
-            uuid=${currentUUID}
-        fi
-    elif [[ -n "${currentUUID}" && -n "${lastInstallationConfig}" ]]; then
+    if reuseLastConfig "${currentUUID}" "读取到上次用户配置，是否使用上次安装的配置？"; then
         uuid=${currentUUID}
     fi
 
@@ -1273,12 +1238,7 @@ initSingBoxConfig() {
     echo
 
     local uuid= customEmail=
-    if [[ -n "${currentUUID}" && -z "${lastInstallationConfig}" ]]; then
-        read -r -p "读取到上次用户配置，是否使用上次安装的配置 ？[y/n]:" historyUUIDStatus
-        if [[ "${historyUUIDStatus}" == "y" ]]; then
-            uuid=${currentUUID}
-        fi
-    elif [[ -n "${currentUUID}" && -n "${lastInstallationConfig}" ]]; then
+    if reuseLastConfig "${currentUUID}" "读取到上次用户配置，是否使用上次安装的配置？"; then
         uuid=${currentUUID}
     fi
 
@@ -1681,40 +1641,34 @@ installReality() {
     showAccounts 6
 }
 
-# 清理 sing-box 残留（切换到 Xray 时）
-cleanUpSingBox() {
-    if [[ -f "/etc/systemd/system/sing-box.service" ]] || [[ -f "/etc/init.d/sing-box" ]]; then
+# 清理另一核心的残留（切换核心时）
+cleanUpCore() {
+    local core=$1 label=$2 target
+    [[ -f "/etc/systemd/system/${core}.service" || -f "/etc/init.d/${core}" ]] || return 0
+
+    if [[ "${core}" == "sing-box" ]]; then
         handleSingBox stop >/dev/null 2>&1
-        if [[ -n $(find /bin /usr/bin -name "systemctl" 2>/dev/null) ]]; then
-            systemctl disable sing-box.service >/dev/null 2>&1
-            rm -f /etc/systemd/system/sing-box.service
-            systemctl daemon-reload >/dev/null 2>&1
-        else
-            rc-update del sing-box default >/dev/null 2>&1
-            rm -f /etc/init.d/sing-box
-        fi
-        rm -rf /etc/v2ray-agent/sing-box/conf/config.json
-        rm -rf /etc/v2ray-agent/sing-box/conf/config/
-        echoContent yellow " ---> 已清理 sing-box 配置"
+        target="/etc/v2ray-agent/sing-box/conf/config.json /etc/v2ray-agent/sing-box/conf/config/"
+    else
+        handleXray stop >/dev/null 2>&1
+        target="/etc/v2ray-agent/xray/conf"
     fi
+
+    if [[ -n $(find /bin /usr/bin -name "systemctl" 2>/dev/null) ]]; then
+        systemctl disable "${core}.service" >/dev/null 2>&1
+        rm -f "/etc/systemd/system/${core}.service"
+        systemctl daemon-reload >/dev/null 2>&1
+    else
+        rc-update del "${core}" default >/dev/null 2>&1
+        rm -f "/etc/init.d/${core}"
+    fi
+
+    rm -rf ${target}
+    echoContent yellow " ---> 已清理 ${label} 配置"
 }
 
-# 清理 Xray 残留（切换到 sing-box 时）
-cleanUpXray() {
-    if [[ -f "/etc/systemd/system/xray.service" ]] || [[ -f "/etc/init.d/xray" ]]; then
-        handleXray stop >/dev/null 2>&1
-        if [[ -n $(find /bin /usr/bin -name "systemctl" 2>/dev/null) ]]; then
-            systemctl disable xray.service >/dev/null 2>&1
-            rm -f /etc/systemd/system/xray.service
-            systemctl daemon-reload >/dev/null 2>&1
-        else
-            rc-update del xray default >/dev/null 2>&1
-            rm -f /etc/init.d/xray
-        fi
-        rm -rf /etc/v2ray-agent/xray/conf
-        echoContent yellow " ---> 已清理 Xray 配置"
-    fi
-}
+cleanUpSingBox() { cleanUpCore sing-box sing-box; }
+cleanUpXray() { cleanUpCore xray Xray; }
 
 showInstallStatus() {
     readInstallType
@@ -1780,7 +1734,7 @@ menu() {
     esac
 }
 
-initVar "$1"
+initVar
 checkRoot
 checkSystem
 checkCPUVendor
